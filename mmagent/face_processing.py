@@ -25,6 +25,10 @@ processing_config = json.load(open("configs/processing_config.json"))
 face_app = FaceAnalysis(name="buffalo_l")  # RetinaFace + ArcFace
 face_app.prepare(ctx_id=-1)
 cluster_size = processing_config["cluster_size"]
+# Minimum detections of the same face before it becomes an identity. The repo
+# default of 20 (~4s of screen time at fps 5) suits continuously-framed robot
+# footage; fast-cut web video needs a lower bar or every clip clusters to noise.
+face_cluster_min_size = processing_config.get("face_cluster_min_size", 20)
 logger = logging.getLogger(__name__)
 
 class Face:
@@ -42,7 +46,7 @@ def get_face(frames):
 
 def cluster_face(faces):
     faces_json = [{'frame_id': f.frame_id, 'bounding_box': f.bounding_box, 'face_emb': f.face_emb, 'cluster_id': f.cluster_id, 'extra_data': f.extra_data} for f in faces]
-    clustered_faces = cluster_faces(faces_json, 20, 0.5)
+    clustered_faces = cluster_faces(faces_json, face_cluster_min_size, 0.5)
     faces = [Face(frame_id=f['frame_id'], bounding_box=f['bounding_box'], face_emb=f['face_emb'], cluster_id=f['cluster_id'], extra_data=f['extra_data']) for f in clustered_faces]
     return faces
 

@@ -15,18 +15,32 @@ import os
 import json
 import logging
 import argparse
-import glob
 import pickle
+
+import os
+import sys
+
+# The scripts also read configs/ by relative path, so they must run from the
+# repo root; put it on sys.path too since the repo ships no setup.py.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from mmagent.videograph import VideoGraph
 from mmagent.utils.video_processing import process_video_clip
+from mmagent.utils.general import iter_clips, load_samples, log_failure
 from mmagent.face_processing import process_faces
 from mmagent.voice_processing import process_voices
-from mmagent.memory_processing_qwen import process_memories, generate_memories
 
 logger = logging.getLogger(__name__)
 processing_config = json.load(open("configs/processing_config.json"))
 memory_config = json.load(open("configs/memory_config.json"))
+
+# The two backends expose the same generate_memories/process_memories signature,
+# so switching is a single config flag: "memorization_backend": "gemini" | "qwen".
+memorization_backend = processing_config.get("memorization_backend", "gemini")
+if memorization_backend == "qwen":
+    from mmagent.memory_processing_qwen import process_memories, generate_memories
+else:
+    from mmagent.memory_processing import process_memories, generate_memories
 
 preprocessing = []
 
@@ -57,6 +71,7 @@ def process_segment(
     )
 
     episodic_memories, semantic_memories = generate_memories(
+        base64_video,
         base64_frames,
         id2faces,
         id2voices,
@@ -67,47 +82,58 @@ def process_segment(
     process_memories(video_graph, semantic_memories, clip_id, type="semantic")
 
 def streaming_process_video(video_graph, sample):
-    """Process video segments at specified intervals with given fps.
+    """Build a memory graph for one video, one clip at a time.
+
+    Clips must be visited in order: the graph is built incrementally and each
+    clip's faces/voices are matched against the nodes accumulated so far, so
+    out-of-order clips change identity clustering.
 
     Args:
         video_graph (VideoGraph): Graph object to store video information
-        video_path (str): Path to the video file or directory containing clips
-        interval_seconds (float): Time interval between segments in seconds
-        fps (float): Frames per second to extract from each segment
+        sample (dict): One line of the data file
 
     Returns:
-        None: Updates video_graph in place with processed segments
+        None: Updates video_graph in place and pickles it to sample["mem_path"]
     """
-    clips = glob.glob(sample["clip_path"] + "/*")
-    for clip_path in clips:
-        clip_id = int(clip_path.split("/")[-1].split(".")[0])
-        base64_video, base64_frames, base64_audio = process_video_clip(clip_path)
+    for clip_id, clip_path in iter_clips(sample):
+        try:
+            base64_video, base64_frames, base64_audio = process_video_clip(clip_path)
 
-        # Process frames for this interval
-        if base64_frames:
-            process_segment(
-                video_graph,
-                base64_video,
-                base64_frames,
-                base64_audio,
-                clip_id,
-                sample,
-                clip_path
-            )
-    
+            # Process frames for this interval
+            if base64_frames:
+                process_segment(
+                    video_graph,
+                    base64_video,
+                    base64_frames,
+                    base64_audio,
+                    clip_id,
+                    sample,
+                    clip_path
+                )
+        except Exception as e:
+            # Skip the clip but keep the graph: a hole is better than losing the video
+            log_failure(f"memory_graph {clip_path}: {e}")
+
     video_graph.refresh_equivalences()
+    os.makedirs(os.path.dirname(sample["mem_path"]), exist_ok=True)
     with open(sample["mem_path"], "wb") as f:
         pickle.dump(video_graph, f)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data_file", type=str, default="data/data.jsonl")
+    parser.add_argument("--num_shards", type=int, default=1)
+    parser.add_argument("--shard_id", type=int, default=0)
     args = parser.parse_args()
-    video_inputs = []
-    
-    with open(args.data_file, "r") as f:
-        for line in f:
-            sample = json.loads(line)
-            if not os.path.exists(sample["mem_path"]):
-                video_graph = VideoGraph(**memory_config)
-                streaming_process_video(video_graph, sample)
+
+    samples = load_samples(args.data_file, args.num_shards, args.shard_id)
+    for i, sample in enumerate(samples):
+        if os.path.exists(sample["mem_path"]):
+            continue
+        logger.info(f"[{i + 1}/{len(samples)}] memory graph for {sample['id']}")
+        print(f"[shard {args.shard_id}] [{i + 1}/{len(samples)}] {sample['id']}", flush=True)
+        try:
+            video_graph = VideoGraph(**memory_config)
+            streaming_process_video(video_graph, sample)
+        except Exception as e:
+            log_failure(f"memory_graph video {sample['id']}: {e}")

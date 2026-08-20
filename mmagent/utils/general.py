@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import os
+import glob
 import json
 import subprocess
 from datetime import datetime
@@ -37,6 +38,53 @@ memory_config = json.load(open("configs/memory_config.json"))
 TEMP_DIR = "temp"
 
 # file processing
+
+def load_samples(data_file, num_shards=1, shard_id=0):
+    """Load a jsonl data file, optionally keeping only this shard's videos.
+
+    Sharding is a plain stride so that N processes launched with shard ids
+    0..N-1 cover every video exactly once.
+
+    Args:
+        data_file (str): Path to the jsonl file, one video per line
+        num_shards (int): Total number of parallel processes
+        shard_id (int): Index of this process
+
+    Returns:
+        list: Sample dicts belonging to this shard
+    """
+    with open(data_file, "r") as f:
+        samples = [json.loads(line) for line in f if line.strip()]
+    return samples[shard_id::num_shards]
+
+def iter_clips(sample):
+    """Yield (clip_id, clip_path) for one video, ordered by clip id.
+
+    glob returns entries in arbitrary order, but the memory graph is built
+    incrementally, so clips must be visited chronologically.
+
+    Args:
+        sample (dict): One line of the data file, with a "clip_path" key
+
+    Returns:
+        list: (clip_id, clip_path) tuples sorted by clip_id
+    """
+    clips = []
+    for clip_path in glob.glob(os.path.join(sample["clip_path"], "*")):
+        stem = os.path.basename(clip_path).split(".")[0]
+        try:
+            clips.append((int(stem), clip_path))
+        except ValueError:
+            logger.warning(f"Skipping non-clip file {clip_path}")
+    return sorted(clips)
+
+def log_failure(message, log_file="logs/memorization_failed.log"):
+    """Record a recoverable failure and keep going."""
+    logger.error(message)
+    os.makedirs(os.path.dirname(log_file), exist_ok=True)
+    with open(log_file, "a") as f:
+        f.write(message + "\n")
+
 def get_video_paths(video_url, task):
     """Generate video and segment paths from URL and task.
 

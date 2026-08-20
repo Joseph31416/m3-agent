@@ -22,11 +22,17 @@ import matplotlib.pyplot as plt
 from PIL import Image, ImageDraw
 
 from .utils.chat_api import parallel_get_embedding, generate_messages, get_response_with_retry
-from .utils.general import validate_and_fix_python_list
-from .prompts import prompt_generate_captions_with_ids, prompt_generate_thinkings_with_ids
+from .utils.general import validate_and_fix_json, validate_and_fix_python_list
+from .prompts import (
+    prompt_generate_captions_with_ids,
+    prompt_generate_full_memory,
+    prompt_generate_thinkings_with_ids,
+)
 
 processing_config = json.load(open("configs/processing_config.json"))
 logging_level = processing_config["logging"]
+memorization_model = processing_config.get("memorization_model", "gemini-1.5-pro-002")
+embedding_model = processing_config.get("embedding_model", "text-embedding-3-large")
 
 MAX_RETRIES = processing_config["max_retries"]
 # Configure logging
@@ -172,22 +178,20 @@ def generate_full_memories(video_context):
     sem_key = "semantic_memory"
 
     messages = generate_messages(input)
-    model = "gemini-1.5"
     memories = None
     for i in range(MAX_RETRIES):
-        res = get_response_with_retry(model, messages, timeout=60)
+        res = get_response_with_retry(memorization_model, messages, timeout=180)
         memories_string = res if res is None else res[0]
-        print(memories_string)
-        if memories_string is None:
-            memories_string = str({
-                epi_key: [],
-                sem_key: []
-            })
+        logger.debug(memories_string)
+        if not memories_string:
             with open("logs/filtered_contents.txt", "a") as f:
                 f.write(f"Filtered generated contents detected\n")
+            continue
         memories = validate_and_fix_json(memories_string)
-        # if memories is not None:
-        break
+        if memories is not None and epi_key in memories and sem_key in memories:
+            break
+        logger.warning(f"Malformed memory response, retry {i + 1}/{MAX_RETRIES}")
+        memories = None
     if memories is None:
         memories = {
             epi_key: [],
@@ -196,14 +200,34 @@ def generate_full_memories(video_context):
     
     episodic_memories = memories[epi_key]
     semantic_memories = memories[sem_key]
-    
+
     return episodic_memories, semantic_memories
+
+def generate_memories(base64_video, base64_frames, faces_list, voices_list, clip_path=None):
+    """Generate episodic and semantic memories for one clip through the video API.
+
+    The signature mirrors memory_processing_qwen.generate_memories so that
+    memorization_memory_graphs.py can swap backends with a single import switch.
+
+    Args:
+        base64_video (bytes): Base64 encoded clip
+        base64_frames (list): Base64 encoded frames, used to draw face bounding boxes
+        faces_list (dict): Mapping of face node id to face detections
+        voices_list (dict): Mapping of voice node id to diarized speech segments
+        clip_path (str): Unused here, the API is given the clip inline
+
+    Returns:
+        tuple: (episodic memories, semantic memories)
+    """
+    video_context = generate_video_context(
+        base64_video, base64_frames, faces_list, voices_list
+    )
+    return generate_full_memories(video_context)
 
 def process_memories(video_graph, memory_contents, clip_id, type='episodic'):
     def get_memory_embeddings(memory_contents):
         # calculate the embedding for each memory
-        model = 'text-embedding'
-        embeddings = parallel_get_embedding(model, memory_contents)[0]
+        embeddings = parallel_get_embedding(embedding_model, memory_contents)[0]
         return embeddings
 
     def insert_memory(video_graph, memory, type='episodic'):

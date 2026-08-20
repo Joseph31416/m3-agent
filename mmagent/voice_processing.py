@@ -32,6 +32,53 @@ processing_config = json.load(open("configs/processing_config.json"))
 
 MAX_RETRIES = processing_config["max_retries"]
 
+
+def parse_timestamp(timestamp):
+    """Parse a speech-segment timestamp into seconds.
+
+    The prompt asks for MM:SS, but models answer in whatever format they like --
+    Qwen2.5-Omni returns HH:MM:SS.mmm -- so accept H:M:S, M:S and bare seconds
+    rather than dropping segments that are otherwise fine.
+
+    Args:
+        timestamp (str): Timestamp as returned by the ASR model
+
+    Returns:
+        float: Seconds, or None if it could not be parsed
+    """
+    if isinstance(timestamp, (int, float)):
+        return float(timestamp)
+    if not isinstance(timestamp, str):
+        return None
+
+    parts = timestamp.strip().split(":")
+    try:
+        values = [float(p) for p in parts]
+    except ValueError:
+        return None
+
+    if len(values) == 1:
+        seconds = values[0]
+    elif len(values) == 2:
+        seconds = values[0] * 60 + values[1]
+    elif len(values) == 3:
+        seconds = values[0] * 3600 + values[1] * 60 + values[2]
+    else:
+        return None
+    return seconds if seconds >= 0 else None
+
+
+def format_timestamp(seconds):
+    """Render seconds back as MM:SS, the canonical form downstream expects."""
+    total = int(seconds)
+    return f"{total // 60:02d}:{total % 60:02d}"
+# ASR and diarization run either on the local omni model or through the video API.
+asr_backend = processing_config.get("asr_backend", "gemini")
+asr_model = processing_config.get("memorization_model", "gemini-1.5-pro-002")
+# ASR runs on its own checkpoint: the memorization fine-tune is tuned for writing
+# memories, not transcribing, so pointing this at base Qwen2.5-Omni keeps them apart.
+asr_ckpt = processing_config.get("asr_ckpt") or None
+
 pretrained_state = torch.load("models/pretrained_eres2netv2.ckpt", map_location='cpu')
 model = {
     'obj': 'speakerlab.models.eres2net.ERes2NetV2.ERes2NetV2',
@@ -99,20 +146,15 @@ def process_voices(video_graph, base64_audio, base64_video, save_path, preproces
         audio = AudioSegment.from_wav(audio_io)
         
         audio_segments = []
-        for start_time, end_time in dialogs: 
-            try:
-                start_min, start_sec = map(int, start_time.split(':'))
-                end_min, end_sec = map(int, end_time.split(':'))
-            except ValueError:
+        for start_time, end_time in dialogs:
+            start_seconds = parse_timestamp(start_time)
+            end_seconds = parse_timestamp(end_time)
+            if start_seconds is None or end_seconds is None:
                 audio_segments.append(None)
                 continue
 
-            if (start_min < 0 or start_sec < 0 or start_sec >= 60) or (end_min < 0 or end_sec < 0 or end_sec >= 60):
-                audio_segments.append(None)
-                continue
-
-            start_time_msec = (start_min * 60 + start_sec) * 1000
-            end_time_msec = (end_min * 60 + end_sec) * 1000
+            start_time_msec = int(start_seconds * 1000)
+            end_time_msec = int(end_seconds * 1000)
 
             if start_time_msec >= end_time_msec:
                 audio_segments.append(None)
@@ -134,36 +176,70 @@ def process_voices(video_graph, base64_audio, base64_video, save_path, preproces
         return audio_segments
 
     def diarize_audio(base64_video, filter=None):
-        input = [
-            {
-                "type": "video_base64/mp4",
-                "content": base64_video.decode("utf-8"),
-            },
-            {
-                "type": "text",
-                "content": prompt_audio_segmentation,
-            },
-        ]
-        messages = generate_messages(input)
-        model = "gemini-1.5-pro-002"
+        if asr_backend == "qwen":
+            # The local model listens to the extracted waveform directly; it needs
+            # no video, and the audio is already 16kHz mono where it wants it.
+            from .utils.chat_qwen import (
+                generate_messages as qwen_generate_messages,
+                get_response_with_retry as qwen_get_response,
+            )
+            input = [
+                {
+                    "type": "audio_base64/wav",
+                    "content": base64_audio.decode("utf-8"),
+                },
+                {
+                    "type": "text",
+                    "content": prompt_audio_segmentation,
+                },
+            ]
+            messages = qwen_generate_messages(input)
+            ask = lambda: qwen_get_response(messages, ckpt=asr_ckpt)[0]
+        else:
+            input = [
+                {
+                    "type": "video_base64/mp4",
+                    "content": base64_video.decode("utf-8"),
+                },
+                {
+                    "type": "text",
+                    "content": prompt_audio_segmentation,
+                },
+            ]
+            messages = generate_messages(input)
+            ask = lambda: get_response(asr_model, messages, timeout=30)[0]
+
         asrs = None
         for i in range(MAX_RETRIES):
-            # response, _ = get_response_with_retry(model, messages, timeout=30)
-            response, _ = get_response(model, messages, timeout=30)
+            response = ask()
             asrs = validate_and_fix_json(response)
-            if asrs is not None:
+            if isinstance(asrs, list):
                 break
+            logger.warning(f"Malformed diarization response, retry {i + 1}/{MAX_RETRIES}")
+            asrs = None
         if asrs is None:
             raise Exception("Failed to diarize audio")
 
+        parsed = []
         for asr in asrs:
-            start_min, start_sec = map(int, asr["start_time"].split(':'))
-            end_min, end_sec = map(int, asr["end_time"].split(':'))
-            asr["duration"] = (end_min * 60 + end_sec) - (start_min * 60 + start_sec)
-            
-        asrs = [asr for asr in asrs if filter(asr)]
+            # Drop anything that is not a usable segment rather than failing the clip.
+            if not isinstance(asr, dict) or not asr.get("asr"):
+                logger.warning(f"Skipping malformed speech segment: {asr}")
+                continue
+            start_seconds = parse_timestamp(asr.get("start_time"))
+            end_seconds = parse_timestamp(asr.get("end_time"))
+            if start_seconds is None or end_seconds is None or end_seconds <= start_seconds:
+                logger.warning(f"Skipping speech segment with bad timestamps: {asr}")
+                continue
 
-        return asrs
+            # Normalise to MM:SS so the rest of the pipeline sees one format
+            # regardless of which ASR backend produced the segment.
+            asr["start_time"] = format_timestamp(start_seconds)
+            asr["end_time"] = format_timestamp(end_seconds)
+            asr["duration"] = end_seconds - start_seconds
+            parsed.append(asr)
+
+        return [asr for asr in parsed if filter(asr)]
 
     def get_normed_audio_embeddings(audios):
         """

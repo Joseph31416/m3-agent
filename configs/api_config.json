@@ -1,14 +1,18 @@
 {
     "gpt-4o-2024-11-20": {
-        "base_url": "",
-        "api_key": ""
+        "provider": "openai",
+        "model": "gpt-5.5",
+        "qpm": 8,
+        "temperature": null
     },
     "gemini-1.5-pro-002": {
-        "base_url": "",
-        "api_key": ""
+        "provider": "gemini",
+        "model": "gemini-3.7-flash",
+        "qpm": 8
     },
     "text-embedding-3-large": {
-        "base_url": "",
-        "api_key": ""
+        "provider": "openai",
+        "model": "text-embedding-3-large",
+        "qpm": 32
     }
 }

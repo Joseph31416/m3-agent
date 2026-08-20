@@ -21,15 +21,37 @@ import matplotlib.pyplot as plt
 from PIL import Image, ImageDraw
 
 from .utils.chat_api import parallel_get_embedding
-from .utils.chat_qwen import generate_messages, get_response
+from .utils.chat_qwen import generate_messages, get_response_with_retry
 from .utils.general import validate_and_fix_json
-from .prompts import prompt_generate_memory_with_ids_sft
+from .prompts import prompt_generate_full_memory, prompt_generate_memory_with_ids_sft
 from .memory_processing import parse_video_caption
 
 processing_config = json.load(open("configs/processing_config.json"))
 logging_level = processing_config["logging"]
 
 MAX_RETRIES = processing_config["max_retries"]
+embedding_model = processing_config.get("embedding_model", "text-embedding-3-large")
+
+# The SFT prompt targets the fine-tuned M3-Agent-Memorization checkpoint; base
+# Qwen2.5-Omni-7B is paired with prompt_generate_full_memory (see README).
+MEMORY_PROMPTS = {
+    "full": prompt_generate_full_memory,
+    "sft": prompt_generate_memory_with_ids_sft,
+}
+memorization_prompt = processing_config.get("memorization_prompt", "full")
+
+# Each prompt asks for a different pair of JSON keys, and the SFT prompt's own
+# example is inconsistent about singular/plural, so accept every spelling.
+EPISODIC_KEYS = ["episodic_memory", "video_descriptions", "video_description"]
+SEMANTIC_KEYS = ["semantic_memory", "high_level_conclusions", "high_level_conclusion"]
+
+
+def _pick(memories, keys):
+    """Return the first key present in the response, or an empty list."""
+    for key in keys:
+        if key in memories:
+            return memories[key]
+    return []
 # Configure logging
 logger = logging.getLogger(__name__)
 
@@ -145,46 +167,49 @@ def generate_all_memories(video_context, model_type="sft"):
     input = [
         {
             "type": "text",
-            "content": prompt_generate_memory_with_ids_sft,
+            "content": MEMORY_PROMPTS[memorization_prompt],
         },
     ] + video_context
-    
+
     messages = generate_messages(input)
-    epi_key = "video_descriptions"
-    sem_key = "high_level_conclusions"
-    
+
     memories = None
     for i in range(MAX_RETRIES):
-        memories_string = get_response(messages)[0]
+        memories_string = get_response_with_retry(messages)[0]
         if not memories_string:
-            memories_string = "[]"
+            logger.warning(f"Empty memory response, retry {i + 1}/{MAX_RETRIES}")
+            continue
+        logger.debug(memories_string)
         memories = validate_and_fix_json(memories_string)
-        if memories is not None:
+        if isinstance(memories, dict):
             break
+        logger.warning(f"Malformed memory response, retry {i + 1}/{MAX_RETRIES}")
+        memories = None
     if memories is None:
-        memories = {
-            epi_key: [],
-            sem_key: []
-        }
-        # raise Exception("Failed to generate memories")
-    
-    episodic_memories = memories[epi_key]
-    semantic_memories = memories[sem_key]
-    
+        memories = {}
+
+    episodic_memories = _pick(memories, EPISODIC_KEYS)
+    semantic_memories = _pick(memories, SEMANTIC_KEYS)
+
     return episodic_memories, semantic_memories
 
 def generate_memories(
-    base64_frames, faces_list, voices_list, video_path, model_type="sft"
+    base64_video, base64_frames, faces_list, voices_list, clip_path=None, model_type="sft"
 ):
-    video_context = generate_video_context(base64_frames, faces_list, voices_list, video_path)
+    """Generate episodic and semantic memories for one clip with Qwen2.5-Omni.
+
+    The signature mirrors memory_processing.generate_memories so that
+    memorization_memory_graphs.py can swap backends with a single import switch.
+    base64_video is unused here: the local model is handed the clip path instead.
+    """
+    video_context = generate_video_context(base64_frames, faces_list, voices_list, clip_path)
     episodic_memories, semantic_memories = generate_all_memories(video_context, model_type)
     return episodic_memories, semantic_memories
 
 def process_memories(video_graph, memory_contents, clip_id, type='episodic'):
     def get_memory_embeddings(memory_contents):
         # calculate the embedding for each memory
-        model = 'text-embedding-3-large'
-        embeddings = parallel_get_embedding(model, memory_contents)[0]
+        embeddings = parallel_get_embedding(embedding_model, memory_contents)[0]
         return embeddings
 
     def insert_memory(video_graph, memory, type='episodic'):

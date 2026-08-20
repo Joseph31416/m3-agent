@@ -1,0 +1,98 @@
+{
+  "068rdc75mHM": {
+    "video_path": "/home/tzetzun/maplecg_nfs_public/tzetzun/datasets/VideoMME/data2/068rdc75mHM.mp4",
+    "mem_path": "data/memory_graphs/068rdc75mHM.pkl",
+    "duration": "long",
+    "domain": "Film & Television",
+    "sub_category": "Documentary",
+    "qa_list": [
+      {
+        "question_id": "717-1",
+        "question": "According to the video, what inconsistency in quantum mechanics was discovered by Einstein and published in a paper?\nA. The trajectory of an object will be described as a probability wave and is no longer certain.\nB. There are problems with its mathematical equations.\nC. Two particles at a great distance can instantly influence each other, i.e., quantum entanglement.\nD. It's not mentioned in the video.\n\nAnswer with the letter of the correct option only (A, B, C, or D).",
+        "answer": "C",
+        "options": [
+          "A. The trajectory of an object will be described as a probability wave and is no longer certain.",
+          "B. There are problems with its mathematical equations.",
+          "C. Two particles at a great distance can instantly influence each other, i.e., quantum entanglement.",
+          "D. It's not mentioned in the video."
+        ],
+        "task_type": "Information Synopsis",
+        "duration": "long"
+      },
+      {
+        "question_id": "717-2",
+        "question": "The video repeatedly shows a person at a table, lifting a cup and another cup also floating up, with two light balls under each cup. What is this segment trying to show?\nA. Quantum entanglement effect.\nB. This is a magic trick.\nC. Objects propagate in the form of probability waves.\nD. Einstein's photoelectric effect.\n\nAnswer with the letter of the correct option only (A, B, C, or D).",
+        "answer": "A",
+        "options": [
+          "A. Quantum entanglement effect.",
+          "B. This is a magic trick.",
+          "C. Objects propagate in the form of probability waves.",
+          "D. Einstein's photoelectric effect."
+        ],
+        "task_type": "Action Reasoning",
+        "duration": "long"
+      },
+      {
+        "question_id": "717-3",
+        "question": "According to the video, how did the debate between Einstein and Bohr about quantum mechanics turn out?\nA. The experiment by the team at the high-altitude observatory further confirmed that Bohr was right.\nB. Bell's experiment completely confirmed that Bohr was correct.\nC. Bell's experiment completely confirmed that Einstein was correct.\nD. Pan Jianwei's team confirmed that Bohr was correct.\n\nAnswer with the letter of the correct option only (A, B, C, or D).",
+        "answer": "A",
+        "options": [
+          "A. The experiment by the team at the high-altitude observatory further confirmed that Bohr was right.",
+          "B. Bell's experiment completely confirmed that Bohr was correct.",
+          "C. Bell's experiment completely confirmed that Einstein was correct.",
+          "D. Pan Jianwei's team confirmed that Bohr was correct."
+        ],
+        "task_type": "Information Synopsis",
+        "duration": "long"
+      }
+    ]
+  },
+  "1NcGHbFWBFA": {
+    "video_path": "/home/tzetzun/maplecg_nfs_public/tzetzun/datasets/VideoMME/data2/1NcGHbFWBFA.mp4",
+    "mem_path": "data/memory_graphs/1NcGHbFWBFA.pkl",
+    "duration": "medium",
+    "domain": "Life Record",
+    "sub_category": "Pet & Animal",
+    "qa_list": [
+      {
+        "question_id": "573-1",
+        "question": "What color does the fish turn when fed a sea urchin by a man?\nA. Yellow-black.\nB. Black-white.\nC. Green-yellow.\nD. Blue-yellow.\n\nAnswer with the letter of the correct option only (A, B, C, or D).",
+        "answer": "D",
+        "options": [
+          "A. Yellow-black.",
+          "B. Black-white.",
+          "C. Green-yellow.",
+          "D. Blue-yellow."
+        ],
+        "task_type": "Attribute Perception",
+        "duration": "medium"
+      },
+      {
+        "question_id": "573-2",
+        "question": "How many hats does the hamster change in this video?\nA. 4.\nB. 6.\nC. 5.\nD. 7.\n\nAnswer with the letter of the correct option only (A, B, C, or D).",
+        "answer": "B",
+        "options": [
+          "A. 4.",
+          "B. 6.",
+          "C. 5.",
+          "D. 7."
+        ],
+        "task_type": "Counting Problem",
+        "duration": "medium"
+      },
+      {
+        "question_id": "573-3",
+        "question": "What does the dog do when a person walks on the floor in socks?\nA. Laying on the floor.\nB. Sitting and waits for food.\nC. Sitting on the floor.\nD. Rolling on the floor.\n\nAnswer with the letter of the correct option only (A, B, C, or D).",
+        "answer": "A",
+        "options": [
+          "A. Laying on the floor.",
+          "B. Sitting and waits for food.",
+          "C. Sitting on the floor.",
+          "D. Rolling on the floor."
+        ],
+        "task_type": "Action Recognition",
+        "duration": "medium"
+      }
+    ]
+  }
+}

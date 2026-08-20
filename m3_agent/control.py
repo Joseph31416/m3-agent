@@ -16,43 +16,36 @@ import os
 import sys
 import json
 import time
-import openai
 import argparse
 import multiprocessing
+import os
+import sys
+
+# The scripts also read configs/ by relative path, so they must run from the
+# repo root; put it on sys.path too since the repo ships no setup.py.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import mmagent.videograph
 from mmagent.retrieve import search
 from vllm import LLM, SamplingParams
 from transformers import AutoTokenizer
 from mmagent.utils.general import load_video_graph
-from mmagent.utils.chat_api import generate_messages
+from mmagent.utils.chat_api import generate_messages, get_response_with_retry
 from mmagent.prompts import prompt_agent_verify_answer_referencing
 
 sys.modules["videograph"] = mmagent.videograph
 processing_config = json.load(open("configs/processing_config.json"))
-model_name = "models/M3-Agent-Control"
-config = json.load(open("configs/api_config.json"))
-gpt_model = "gpt-4o-2024-11-20"
-client = openai.AzureOpenAI(
-    azure_endpoint=config[gpt_model]["azure_endpoint"],
-    api_version=config[gpt_model]["api_version"],
-    api_key=config[gpt_model]["api_key"],
-)
+model_name = processing_config.get("control_ckpt", "models/M3-Agent-Control")
+gpt_model = processing_config.get("control_model", "gpt-4o-2024-11-20")
 
-def get_response(messages, timeout=30):
-    response = client.chat.completions.create(
-        model=gpt_model, messages=messages, temperature=0, timeout=timeout, max_tokens=2048
-    )
-    return response.choices[0].message.content, response.usage.total_tokens
+def eval_answer_mcq(question, predict, ground_truth):
+    """Score a multiple-choice answer by option letter.
 
-def get_response_with_retry(messages, timeout=30):
-    for i in range(20):
-        try:
-            return get_response(messages, timeout)
-        except Exception as e:
-            time.sleep(20)
-            print(f"Retry {i} times, exception: {e} from message {messages}")
-            continue
-    raise Exception(f"Failed to get response after 5 retries")
+    VideoMME questions have a single correct letter, so the semantic judge used
+    for M3-Bench is both unnecessary and noisier than an exact match.
+    """
+    from m3_agent.control_videomme import extract_letter
+    return extract_letter(predict, question) == ground_truth
 
 def eval_answer(question, predict, ground_truth):
     if predict == "":
@@ -69,7 +62,7 @@ def eval_answer(question, predict, ground_truth):
             }   
         ]
         messages = generate_messages(input)
-        response = get_response_with_retry(messages)
+        response = get_response_with_retry(gpt_model, messages)
         result = response[0].lower()
     except Exception as e:
         print(f"Error verifying qa: {question} | {str(e)}")
@@ -135,7 +128,10 @@ def consumer(data):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data_file", type=str, default="data/annotations/robot.json")
+    parser.add_argument("--eval_mode", type=str, default="gpt", choices=["gpt", "mcq"],
+                        help="'mcq' for VideoMME option-letter matching, 'gpt' for the M3-Bench judge")
     args = parser.parse_args()
+    score = eval_answer_mcq if args.eval_mode == "mcq" else eval_answer
     dataset_name = args.data_file.split("/")[-1].split(".")[0]
     output_path = os.path.join("data/results", f"{dataset_name}.jsonl")
     model = LLM(model=model_name, tensor_parallel_size=2)
@@ -200,7 +196,7 @@ if __name__ == "__main__":
 
         for data in batched_data:
             if "response" in data:
-                data["gpt_eval"] = eval_answer(data["question"], data["response"], data["answer"])
+                data["gpt_eval"] = score(data["question"], data["response"], data["answer"])
                 time.sleep(0.5)
             else:
                 data["gpt_eval"] = False

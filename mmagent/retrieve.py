@@ -194,7 +194,9 @@ def generate_action(question, knowledge, retrieval_plan=None, multiple_queries=F
                 reasoning = action.split("[SEARCH]")[0].strip()
                 action_content = select_queries(validate_and_fix_python_list(action.split("[SEARCH]")[1].strip()), responses)
         else:
-            raise ValueError(f"Unknown action type: {action}")
+            # Neither tag emitted. Retry rather than killing the whole run.
+            logger.warning(f"Unknown action type, retry {i + 1}/{MAX_RETRIES}: {action[:200]}")
+            continue
         if action_content is not None:
             break
     if action_content is None:
@@ -335,8 +337,12 @@ def answer_with_retrieval(video_graph, question, video_clip_base64=None, topk=5,
                 ]
                 messages = generate_messages(input)
                 resp = get_response_with_retry(model, messages)[0]
-                reasoning = resp.split("[ANSWER]")[0].strip()
-                final_answer = resp.split("[ANSWER]")[1].strip()
+                # The model does not always emit the tag; treat the whole
+                # response as the answer when it is missing.
+                if "[ANSWER]" in resp:
+                    reasoning, final_answer = [p.strip() for p in resp.split("[ANSWER]", 1)]
+                else:
+                    reasoning, final_answer = "", resp.strip()
                 responses.append({
                     "reasoning": reasoning,
                     "action_type": "answer",
